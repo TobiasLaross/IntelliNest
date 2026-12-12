@@ -16,6 +16,13 @@
 # frees up first. A pool of one behaves exactly like the old single lock, so the
 # protocol did not fork — it generalized.
 #
+# THE SIMS ARE DIFFERENT PHONES, EACH PICKED FOR A JOB (see "Which sim" below):
+#   screenshots-1  iPhone 17 Pro (6.3")  layout checks and bug hunting
+#   screenshots-2  iPhone 16 Plus (6.7") App Store screenshots
+# `acquire` takes what the job needs: --appstore WAITS for the 16 Plus, the
+# default PREFERS the 17 Pro and takes any free sim once it has waited
+# SHOTS_PREFER_WAIT seconds, and --any-sim takes the first free one.
+#
 # The sourcing script sets these BEFORE the `.` line:
 #   SIMLOCK_TOOL          short repo name, e.g. "lilium" / "gto-poker-ios"
 #   SIMLOCK_STATE_DIR     per-repo state dir
@@ -61,6 +68,40 @@ SIMLOCK_PROTOCOL_VERSION=3
 SIMLOCK_DEFAULT_POOL="screenshots-1 screenshots-2"
 read -r -a SIMLOCK_POOL <<< "${SHARED_SCREENSHOT_SIM_POOL:-$SIMLOCK_DEFAULT_POOL}"
 [ "${#SIMLOCK_POOL[@]}" -gt 0 ] || { printf 'simlock: SHARED_SCREENSHOT_SIM_POOL is empty\n' >&2; exit 1; }
+
+# --- Which sim -----------------------------------------------------------------
+# A layout bug shows on the phone most readers hold, not on a big one: a 6.7"
+# screen has room for a paywall whose plan cards ran under the buy button on
+# every 6.1" iPhone (lilium#1384). So layout checks go to the 6.3" iPhone 17 Pro,
+# the model most readers use. App Store screenshots need the 16 Plus: its
+# 1290x2796 panel is the size Apple takes natively, and a 17 Pro capture would
+# have to be rescaled.
+#
+#   SIMLOCK_LAYOUT_SIM    the 17 Pro. A default acquire waits for it first.
+#   SIMLOCK_APPSTORE_SIM  the 16 Plus. `acquire --appstore` waits for it alone.
+#   SIMLOCK_PREFER_WAIT   how long a default acquire holds out for the 17 Pro
+#                         before taking the 16 Plus. A check on the wrong size
+#                         now is worth more than the right size in half an hour;
+#                         say in the report which phone it ran on.
+#
+# The model of each sim lives in SIMLOCK_SIM_DEVICETYPES, so whatever creates a
+# missing pool sim creates the right phone. A name not listed is created as the
+# 17 Pro.
+SIMLOCK_LAYOUT_SIM="${SHARED_SCREENSHOT_LAYOUT_SIM:-screenshots-1}"
+SIMLOCK_APPSTORE_SIM="${SHARED_SCREENSHOT_APPSTORE_SIM:-screenshots-2}"
+SIMLOCK_PREFER_WAIT="${SHOTS_PREFER_WAIT:-300}"
+SIMLOCK_SIM_DEVICETYPES="screenshots-1=iPhone-17-Pro screenshots-2=iPhone-16-Plus"
+simlock_sim_devicetype() { # simlock_sim_devicetype <sim name>: the CoreSimulator device type id
+  local pair model="iPhone-17-Pro"
+  for pair in $SIMLOCK_SIM_DEVICETYPES; do
+    [ "${pair%%=*}" = "$1" ] && model="${pair#*=}"
+  done
+  printf 'com.apple.CoreSimulator.SimDeviceType.%s' "$model"
+}
+simlock_sim_model() { # simlock_sim_model <sim name>: "iPhone 17 Pro", for messages
+  simlock_sim_devicetype "$1" | sed -e 's/.*SimDeviceType\.//' -e 's/-/ /g'
+}
+in_pool() { local name; for name in "${SIMLOCK_POOL[@]}"; do [ "$name" = "$1" ] && return 0; done; return 1; }
 
 slot_count() { printf '%s' "${#SIMLOCK_POOL[@]}"; }
 slot_sim() { printf '%s' "${SIMLOCK_POOL[$(( $1 - 1 ))]}"; }
@@ -437,6 +478,58 @@ ticket_ids() { ls "$WAITERS_DIR" 2>/dev/null | sort; }
 ticket_born() { printf '%s' "${1%%.*}"; }
 ticket_pid() { printf '%s' "${1#*.}" | cut -d. -f1; }
 ticket_label() { sed -n 1p "$WAITERS_DIR/$1" 2>/dev/null; }
+# Line 3 says which sims the waiter will take: "require <sim>", "prefer <sim>
+# <epoch it gives up preferring>", or "any". A ticket without it (an older copy
+# of this file) takes any sim, which is all an older copy ever did.
+ticket_want() { sed -n 3p "$WAITERS_DIR/$1" 2>/dev/null; }
+
+ticket_accepts() { # ticket_accepts <ticket id> <slot>: would that waiter take this slot right now
+  local want sim kind wanted deadline
+  want="$(ticket_want "$1")"; sim="$(slot_sim "$2")"
+  read -r kind wanted deadline <<< "$want"
+  case "$kind" in
+    require) [ "$sim" = "$wanted" ] ;;
+    prefer) [ "$sim" = "$wanted" ] || [ "$(now)" -ge "${deadline:-0}" ] ;;
+    *) return 0 ;;
+  esac
+}
+
+ticket_want_text() { # for the queue listing and the wait line
+  local kind wanted deadline
+  read -r kind wanted deadline <<< "$(ticket_want "$1")"
+  case "$kind" in
+    require) printf 'needs %s' "$wanted" ;;
+    prefer)
+      if [ "$(now)" -ge "${deadline:-0}" ]; then printf 'any sim (gave up waiting for %s)' "$wanted"
+      else printf 'prefers %s for %ss more' "$wanted" "$(( deadline - $(now) ))"; fi ;;
+    *) printf 'any sim' ;;
+  esac
+}
+
+# Who gets which free slot, decided the same way by every waiter: walk the queue
+# in arrival order and give each waiter the first free slot it will take, its
+# preferred sim first. A waiter holding out for a busy sim does not block the
+# line, because the slot it refuses goes to the next waiter who wants it.
+assigned_slot() { # prints the slot OUR ticket is due, or nothing
+  local id slot taken=" " candidates kind wanted deadline
+  for id in $(ticket_ids); do
+    read -r kind wanted deadline <<< "$(ticket_want "$id")"
+    candidates="$(slot_numbers)"
+    if [ "$kind" = prefer ] || [ "$kind" = require ]; then
+      candidates="$(for slot in $(slot_numbers); do [ "$(slot_sim "$slot")" = "$wanted" ] && echo "$slot"; done
+                    for slot in $(slot_numbers); do [ "$(slot_sim "$slot")" = "$wanted" ] || echo "$slot"; done)"
+    fi
+    for slot in $candidates; do
+      case "$taken" in *" $slot "*) continue ;; esac
+      [ -d "$(slot_lock_dir "$slot")" ] && continue
+      ticket_accepts "$id" "$slot" || continue
+      taken="$taken$slot "
+      if [ "$WAITERS_DIR/$id" = "$TICKET_FILE" ]; then printf '%s' "$slot"; return 0; fi
+      break
+    done
+  done
+  return 0
+}
 
 # A waiter's patience belongs to that waiter, so it is written INTO its ticket
 # and read back per-ticket here. Pruning on the pruner's own MAXWAIT instead
@@ -482,7 +575,7 @@ take_ticket() {
   TICKET_FILE="$WAITERS_DIR/$(now).$$.${RANDOM}"
   # Line 1 the label, line 2 how long WE will wait — so no other agent's
   # impatience can time our ticket out. See ticket_maxwait.
-  printf '%s\n%s\n' "$label" "$MAXWAIT" > "$partial"
+  printf '%s\n%s\n%s\n' "$label" "$MAXWAIT" "$TICKET_WANT" > "$partial"
   mv -f "$partial" "$TICKET_FILE"
 }
 
@@ -519,7 +612,7 @@ queue_lines() { # queue_lines [indent]
   local indent="${1:-}" id index=0
   for id in $(ticket_ids); do
     index=$((index + 1))
-    say "${indent}$(ordinal "$index"): '$(ticket_label "$id")' (waiting $(( $(now) - $(ticket_born "$id") ))s)"
+    say "${indent}$(ordinal "$index"): '$(ticket_label "$id")' (waiting $(( $(now) - $(ticket_born "$id") ))s, $(ticket_want_text "$id"))"
   done
   return 0
 }
@@ -565,8 +658,39 @@ assert_held() {
   die "we hold no slot; every $SIMLOCK_RESOURCE is taken by another agent — re-run acquire to queue."
 }
 
+# What this acquire will take, written into its ticket. See "Which sim".
+TICKET_WANT="any"
+set_ticket_want() { # set_ticket_want layout|appstore|any
+  case "$1" in
+    appstore)
+      # A pool without the 16 Plus is the iPad pool, where the one sim is the right one.
+      if in_pool "$SIMLOCK_APPSTORE_SIM"; then TICKET_WANT="require $SIMLOCK_APPSTORE_SIM"
+      else TICKET_WANT="any"; fi ;;
+    layout)
+      if in_pool "$SIMLOCK_LAYOUT_SIM"; then TICKET_WANT="prefer $SIMLOCK_LAYOUT_SIM $(( $(now) + SIMLOCK_PREFER_WAIT ))"
+      else TICKET_WANT="any"; fi ;;
+    *) TICKET_WANT="any" ;;
+  esac
+}
+
+# Flags come before the label: acquire [--appstore | --any-sim] "<label>".
+parse_want_flags() { # sets WANT_KIND and WANT_SHIFT
+  WANT_KIND=layout; WANT_SHIFT=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --appstore) WANT_KIND=appstore ;;
+      --any-sim) WANT_KIND=any ;;
+      --layout) WANT_KIND=layout ;;
+      *) return 0 ;;
+    esac
+    shift; WANT_SHIFT=$((WANT_SHIFT + 1))
+  done
+}
+
 cmd_acquire() {
-  local label="${1:?usage: acquire \"<label>\"}"
+  parse_want_flags "$@"; shift "$WANT_SHIFT"
+  set_ticket_want "$WANT_KIND"
+  local label="${1:?usage: acquire [--appstore | --any-sim] \"<label>\"}"
   mkdir -p "$STATE_DIR" "$(dirname "$LOCK_ROOT")"
   local mine; mine="$(cat "$SESSION_FILE" 2>/dev/null || true)"
   if [ -n "$mine" ] && [ -f "$(tombstone_file "$mine")" ]; then
@@ -582,7 +706,7 @@ cmd_acquire() {
     touch "$(slot_lock_dir "$slot")" "$(slot_meta "$slot")"
     stamp_activity "$slot"
     start_keepalive "$label"
-    say "${c_grn}Already holding slot ${slot} ($(slot_sim "$slot")) for '$(holder_label "$slot")' — reusing.${c_rst}"
+    say "${c_grn}Already holding slot ${slot} ($(slot_sim "$slot"), $(simlock_sim_model "$(slot_sim "$slot")")) for '$(holder_label "$slot")', reusing.${c_rst}"
     warn_idle_with_waiters "$idle" "$slot"
     return 0
   fi
@@ -601,12 +725,14 @@ cmd_acquire() {
     # Retake it rather than silently leaving the line.
     if [ "$pos" -eq 0 ]; then take_ticket "$label"; pos="$(queue_position)"; fi
 
-    # Anyone within the number of free slots may claim one, so two free slots
-    # serve the front two waiters in the same poll rather than one per POLL.
-    # `mkdir` settles who lands where; a loser just re-polls. Nobody deeper in
-    # the line can barge, which is the fairness property that actually matters.
-    if [ "$pos" -le "$(free_slots)" ]; then
-      for slot in $(slot_numbers); do
+    # Every waiter works out the same assignment (assigned_slot), so two free
+    # slots serve two waiters in the same poll, and a slot one waiter refuses
+    # goes to the next who will take it. `mkdir` settles a race; a loser just
+    # re-polls. Nobody can take a slot an earlier waiter is due, which is the
+    # fairness property that actually matters.
+    local due; due="$(assigned_slot)"
+    if [ -n "$due" ]; then
+      for slot in $due; do
         local dir; dir="$(slot_lock_dir "$slot")"
         if mkdir "$dir" 2>/dev/null; then
           local sid; sid="$(now)-$$-${RANDOM}${RANDOM}"
@@ -631,7 +757,10 @@ PY
           start_keepalive "$label"
           drop_ticket
           trap - EXIT INT TERM
-          say "${c_grn}Acquired slot ${slot} of the $SIMLOCK_RESOURCE pool — sim '$(slot_sim "$slot")' — for '$label'.${c_rst}"
+          say "${c_grn}Acquired slot ${slot} of the $SIMLOCK_RESOURCE pool: sim '$(slot_sim "$slot")' ($(simlock_sim_model "$(slot_sim "$slot")")) for '$label'.${c_rst}"
+          if [ "$(slot_sim "$slot")" != "$SIMLOCK_LAYOUT_SIM" ] && [ "${TICKET_WANT%% *}" = prefer ]; then
+            say "${c_ylw}Not the $(simlock_sim_model "$SIMLOCK_LAYOUT_SIM"): it stayed busy for ${SIMLOCK_PREFER_WAIT}s. Say in your report which phone these shots are from.${c_rst}"
+          fi
           say "Release it the moment your last simulator command is done — other agents"
           say "queue for a free slot. Idle ${IDLE_GRACE}s and it releases itself."
           if declare -F simlock_on_acquired >/dev/null 2>&1; then simlock_on_acquired "$label" "$slot"; fi
@@ -693,7 +822,7 @@ PY
     # one line per poll is noise, and noise is what nobody reads.
     if [ "$pos" != "$last_pos" ] || [ "$waited" -ge $(( last_note + WAIT_NOTE_INTERVAL )) ]; then
       last_pos="$pos"; last_note="$waited"
-      say "waiting: $(ordinal "$pos") of $(queue_depth) for one of $(slot_count) slots (${waited}s elapsed)"
+      say "waiting: $(ordinal "$pos") of $(queue_depth), $(ticket_want_text "${TICKET_FILE##*/}") (${waited}s elapsed)"
       local held; for held in $(slot_numbers); do
         [ -d "$(slot_lock_dir "$held")" ] || continue
         say "  slot $held ($(slot_sim "$held")): '$(holder_label "$held")', idle $(holder_idle "$held")s"
@@ -923,11 +1052,13 @@ cmd_force_release() {
 # A hold that cannot leak: acquire, run, release from a trap, whatever happens to
 # the command in between — including the SIGTERM a killed background job gets.
 cmd_run() {
+  parse_want_flags "$@"; shift "$WANT_SHIFT"
+  local flag; case "$WANT_KIND" in appstore) flag=--appstore ;; any) flag=--any-sim ;; *) flag=--layout ;; esac
   local label="${1:-}"; shift || true
-  [ -n "$label" ] || die "usage: run \"<label>\" -- <command> [args…]"
+  [ -n "$label" ] || die "usage: run [--appstore | --any-sim] \"<label>\" -- <command> [args…]"
   [ "${1:-}" = "--" ] && shift
-  [ "$#" -gt 0 ] || die "usage: run \"<label>\" -- <command> [args…]"
-  cmd_acquire "$label"
+  [ "$#" -gt 0 ] || die "usage: run [--appstore | --any-sim] \"<label>\" -- <command> [args…]"
+  cmd_acquire "$flag" "$label"
   trap 'cmd_release >/dev/null 2>&1 || true' EXIT INT TERM
   local rc=0
   "$@" || rc=$?
@@ -1016,7 +1147,7 @@ cmd_keepalive_loop() {
 simlock_status_lines() {
   local slot ours; ours="$(held_slot || true)"
   for slot in $(slot_numbers); do
-    local tag; tag="$(printf 'slot %s (%s):' "$slot" "$(slot_sim "$slot")")"
+    local tag; tag="$(printf 'slot %s (%s, %s):' "$slot" "$(slot_sim "$slot")" "$(simlock_sim_model "$(slot_sim "$slot")")")"
     if [ -d "$(slot_lock_dir "$slot")" ]; then
       local beat idle live
       beat=$(( $(now) - $(meta_mtime "$slot") )); idle="$(holder_idle "$slot")"

@@ -337,5 +337,48 @@ grep -qE "(shutdown|erase) UDID-A" "$XCRUN_CALLS" \
 wait "$three_pid" 2>/dev/null
 agent two release >/dev/null 2>&1; agent three release >/dev/null 2>&1
 
+# --- which sim: a layout check prefers its phone, an App Store capture needs its own
+printf '\nwhich sim\n'
+export SHARED_SCREENSHOT_LAYOUT_SIM=pool-a SHARED_SCREENSHOT_APPSTORE_SIM=pool-b
+queued() { ls "$TMP/pool.lock.d.waiters" 2>/dev/null | grep -c .; }
+wait_queued() { local want="$1" waited=0; while [ "$(queued)" -ne "$want" ] && [ "$waited" -lt 50 ]; do sleep 0.2; waited=$((waited + 1)); done; }
+
+reset_pool
+agent one acquire --appstore "store" >/dev/null 2>&1
+check "--appstore takes the App Store sim even with slot 1 free" "$(agent one sim)" "pool-b"
+agent one release >/dev/null 2>&1
+agent one acquire "layout" >/dev/null 2>&1
+check "a default acquire takes the layout sim" "$(agent one sim)" "pool-a"
+
+# The layout sim is busy and the other is free: a default acquire holds out for its phone,
+# and an App Store capture queued BEHIND it still gets the free 16 Plus at once.
+SHOTS_PREFER_WAIT=600 agent_bg two acquire "layout, patient" >"$TMP/two.out" 2>&1; two_pid=$!
+wait_queued 1
+sleep 1.5
+check "a default acquire waits for the busy layout sim instead of taking the free one" "$(queued)" "1"
+agent three acquire --appstore "store behind it" >/dev/null 2>&1
+check "…while an App Store capture behind it takes the free App Store sim" "$(agent three sim)" "pool-b"
+grep -q "prefers pool-a" "$TMP/two.out" && ok "the waiter says which sim it is holding out for" \
+                                       || bad "the waiter did not say what it is waiting for"
+agent one release >/dev/null 2>&1
+wait "$two_pid" 2>/dev/null
+check "the patient waiter gets the layout sim once it frees" "$(agent two sim)" "pool-a"
+agent three release >/dev/null 2>&1
+
+# Past its patience a default acquire takes whatever is free, and says so.
+SHOTS_PREFER_WAIT=1 agent four acquire "layout, in a hurry" >"$TMP/four.out" 2>&1
+check "past SHOTS_PREFER_WAIT a default acquire falls back to the other sim" "$(agent four sim)" "pool-b"
+grep -q "Not the" "$TMP/four.out" && ok "…and warns that the shots are from the other phone" \
+                                 || bad "the fallback did not say it is on the other phone"
+agent four release >/dev/null 2>&1
+
+# An App Store capture never falls back: it waits for the 16 Plus or gives up.
+agent four acquire --appstore "store holder" >/dev/null 2>&1
+out="$(SHOTS_LOCK_MAXWAIT=3 agent five acquire --appstore "store, second" 2>&1)"; rc=$?
+check "a second App Store capture does not take the free layout sim" "$rc" "1"
+check "…and both slots stay with their holders" "$(held_slots)" "2"
+agent four release >/dev/null 2>&1; agent two release >/dev/null 2>&1
+unset SHARED_SCREENSHOT_LAYOUT_SIM SHARED_SCREENSHOT_APPSTORE_SIM
+
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -27,6 +27,28 @@ reliable way to screenshot is to render the real views to PNG with constructed s
 same technique used in the test target. A live-simulator path exists for real HA data, but it is
 heavier and needs secrets + LAN access.
 
+## Which simulator: two phones, two jobs
+
+The two pool sims are different phones on purpose, and `acquire` picks the one the job needs:
+
+| sim | phone | job | how to ask for it |
+| --- | --- | --- | --- |
+| `screenshots-1` | iPhone 17 Pro (6.3") | layout checks and bug hunting | `shots.sh acquire "<label>"` |
+| `screenshots-2` | iPhone 16 Plus (6.7") | App Store screenshots | `shots.sh acquire --appstore "<label>"` |
+
+- **Layout checks prefer the 17 Pro**, the size most people hold. A big screen hides the bugs that matter: a
+  paywall that fit the 16 Plus ran its plan cards under the buy button on every 6.1" iPhone (lilium#1384).
+  If the 17 Pro is still busy after `SHOTS_PREFER_WAIT` seconds (default 300), `acquire` takes the 16 Plus
+  rather than keep you waiting, and warns. **Then say in your report that the shots are from the 16 Plus**,
+  and treat a tight fit as unverified on the smaller phone.
+- **App Store screenshots need the 16 Plus**: its 1290x2796 panel is the size Apple takes natively.
+  `--appstore` waits for it however long that takes and never falls back.
+- `--any-sim` takes the first free sim, for work where the size does not matter.
+
+The queue stays first come, first served, but a free sim goes to the first waiter who will take it, so an
+App Store capture never waits behind a layout check that is holding out for the 17 Pro. `shots.sh status`
+shows each sim's phone and what every waiter wants. The rules live in `simlock.sh` ("Which sim").
+
 ## This is a bug hunt, not a photo op
 
 Rendering the real views catches what build-green and unit tests **cannot**: unit tests assert
