@@ -36,7 +36,8 @@ extension RestAPIService {
 
     /// Fetches the favourited playlists from the Music Assistant library. These are
     /// `library://playlist/<id>` items whose `<id>` is the library id needed to
-    /// unfavourite over the socket. Drives the favourite-star state.
+    /// unfavourite over the socket. These are the favourites of Home Assistant's own
+    /// Music Assistant user, so the star only uses them when the socket is out of reach.
     func getFavoritePlaylists(limit: Int = 100) async throws -> [MusicSearchItem] {
         try await getLibraryPlaylists(favorite: true, orderBy: "sort_name", limit: limit)
     }
