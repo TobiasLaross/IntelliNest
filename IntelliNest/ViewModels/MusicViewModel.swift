@@ -72,7 +72,7 @@ class MusicViewModel: ObservableObject, Reloadable {
     /// by name) and carries the library id needed to unfavourite over the socket. With MA's Spotify 2-way sync on,
     /// this mirrors what the huset account follows on Spotify.
     @Published var maFavorites: [MusicSearchItem] = []
-    /// Counts star changes, so a favourites read that started before a tap can't overwrite it.
+    /// Counts star changes, so a favourites read that started before one can't overwrite it.
     var favoriteEditCount = 0
     /// Whether the user is logged into Spotify. Drives the login warning triangle, shown only while logged out.
     @Published var isSpotifyAuthorized = false

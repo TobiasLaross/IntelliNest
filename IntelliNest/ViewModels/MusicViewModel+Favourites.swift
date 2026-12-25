@@ -97,6 +97,8 @@ extension MusicViewModel {
             await queueSocket.addFavorite(uri: playlist.uri)
         }
         if success {
+            // A read that started while the change was being saved may hold the old list.
+            favoriteEditCount += 1
             await refreshFavorites()
         } else {
             setFavoriteOptimistically(wasSaved, playlist: playlist)

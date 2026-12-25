@@ -66,6 +66,10 @@ actor StubMusicAssistantQueueSocket: MusicAssistantQueueSocket {
     private var duringFavoritesRead: (@Sendable () async -> Void)?
     func setDuringFavoritesRead(_ action: (@Sendable () async -> Void)?) { duringFavoritesRead = action }
 
+    /// Runs while a star is being saved.
+    private var duringAddFavorite: (@Sendable () async -> Void)?
+    func setDuringAddFavorite(_ action: (@Sendable () async -> Void)?) { duringAddFavorite = action }
+
     func setFavorites(_ newFavorites: [MusicSearchItem]?) { favorites = newFavorites }
     func favoritePlaylists() async -> [MusicSearchItem]? {
         let answer = favorites
@@ -75,6 +79,7 @@ actor StubMusicAssistantQueueSocket: MusicAssistantQueueSocket {
 
     func addFavorite(uri: String) async -> Bool {
         addedFavoriteURIs.append(uri)
+        await duringAddFavorite?()
         return favoriteSucceeds
     }
 
