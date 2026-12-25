@@ -85,10 +85,10 @@ extension MusicViewModel {
         let wasSaved = isSaved(playlist)
         // Capture the unfavourite target's library id before the optimistic flip
         // removes it from `maFavorites`.
-        let removalID = wasSaved ? maLibraryID(matching: playlist) : nil
+        let removalID = wasSaved ? maLibraryID(matching: playlist, in: maFavorites) : nil
         setFavoriteOptimistically(!wasSaved, playlist: playlist)
         let success: Bool = if wasSaved {
-            if let removalID {
+            if let removalID = await resolvedRemovalID(removalID, for: playlist) {
                 await queueSocket.removeFavorite(mediaType: "playlist", libraryItemID: removalID)
             } else {
                 false
@@ -104,11 +104,20 @@ extension MusicViewModel {
         }
     }
 
+    /// `loadedID`, or the id read over the socket when the loaded favourite has none: a
+    /// star set just before the socket dropped is still held under its Spotify uri.
+    private func resolvedRemovalID(_ loadedID: String?, for playlist: MusicSearchItem) async -> String? {
+        if let loadedID {
+            return loadedID
+        }
+        return await maLibraryID(matching: playlist, in: queueSocket.favoritePlaylists() ?? [])
+    }
+
     /// The MA library id for the favourite matching `playlist` by name, or nil if
-    /// no matching favourite is loaded.
-    private func maLibraryID(matching playlist: MusicSearchItem) -> String? {
+    /// `favorites` holds no match.
+    private func maLibraryID(matching playlist: MusicSearchItem, in favorites: [MusicSearchItem]) -> String? {
         let name = normalizedName(playlist.name)
-        guard let item = maFavorites.first(where: { normalizedName($0.name) == name }) else {
+        guard let item = favorites.first(where: { normalizedName($0.name) == name }) else {
             return nil
         }
         return libraryPlaylistID(from: item.uri)
@@ -117,6 +126,7 @@ extension MusicViewModel {
     /// Optimistically flips the favourite-name membership so the star updates
     /// before the socket round-trip completes.
     private func setFavoriteOptimistically(_ favorite: Bool, playlist: MusicSearchItem) {
+        favoriteEditCount += 1
         let name = normalizedName(playlist.name)
         if favorite {
             if !maFavorites.contains(where: { normalizedName($0.name) == name }) {
@@ -150,15 +160,19 @@ extension MusicViewModel {
     /// Music Assistant user, so it only fills an empty list when the socket is out of
     /// reach and never replaces what the socket or a tap on the star has set.
     private func loadMAFavorites() async -> Bool {
+        let editCountAtStart = favoriteEditCount
         if let favorites = await queueSocket.favoritePlaylists() {
+            guard favoriteEditCount == editCountAtStart else {
+                // The star was tapped meanwhile; that tap reloads the list itself.
+                return false
+            }
             maFavorites = favorites
             return true
         }
-        if maFavorites.isEmpty {
+        if maFavorites.isEmpty, favoriteEditCount == 0 {
             do {
                 let favorites = try await restAPIService.getFavoritePlaylists()
-                // A star tapped while this was loading wins.
-                if maFavorites.isEmpty {
+                if favoriteEditCount == 0 {
                     maFavorites = favorites
                 }
             } catch {

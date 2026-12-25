@@ -68,13 +68,13 @@ class MusicViewModel: ObservableObject, Reloadable {
     /// A library playlist opened to browse from the music screen, in its own sheet.
     @Published var browsingLibraryPlaylist: MusicSearchItem?
     @Published var playerBrowsingPlaylist: MusicSearchItem? // Opened by the player's "Spelar från" link.
-    /// The playlists favourited in Music Assistant (`library://playlist/<id>`
-    /// items). Drives the favourite-star fill (matched by name) and carries the
-    /// library id needed to unfavourite over the socket. With MA's Spotify 2-way
-    /// sync on, this mirrors what the huset account follows on Spotify.
+    /// The playlists favourited in Music Assistant (`library://playlist/<id>` items). Drives the star fill (matched
+    /// by name) and carries the library id needed to unfavourite over the socket. With MA's Spotify 2-way sync on,
+    /// this mirrors what the huset account follows on Spotify.
     @Published var maFavorites: [MusicSearchItem] = []
-    /// Whether the user is logged into Spotify. Drives the login warning triangle
-    /// and its prompt — shown only while logged out.
+    /// Counts star changes, so a favourites read that started before a tap can't overwrite it.
+    var favoriteEditCount = 0
+    /// Whether the user is logged into Spotify. Drives the login warning triangle, shown only while logged out.
     @Published var isSpotifyAuthorized = false
     /// The playlist each room is playing from, keyed by the speaker it was started
     /// on, so two rooms playing different things each keep their own source. Read

@@ -303,6 +303,42 @@ extension MusicViewModelTests {
         }
     }
 
+    func testReadStartedBeforeATapDoesNotOverwriteTheStar() async {
+        let socket = StubMusicAssistantQueueSocket()
+        await socket.setFavorites([])
+        let model = makeViewModel(spotify: StubSpotifyPlaylistService(authorized: false), socket: socket)
+        let playlist = spotifyPlaylist()
+        await socket.setDuringFavoritesRead {
+            // The tap lands mid-read, and its own reload can't reach the socket.
+            await socket.setDuringFavoritesRead(nil)
+            await socket.setFavorites(nil)
+            await model.toggleFavorite(playlist)
+        }
+        await model.refreshFavorites()
+        XCTAssertTrue(model.isSaved(playlist))
+    }
+
+    func testUnstarringTheLastFavouriteIsNotRefilledByHomeAssistant() async {
+        stubHomeAssistantLibrary(names: ["Lugnt"])
+        let model = makeViewModel(spotify: StubSpotifyPlaylistService(authorized: false), socket: StubMusicAssistantQueueSocket())
+        let playlist = playlistItem(uri: "library://playlist/42", name: "Lugnt")
+        model.maFavorites = [playlist]
+        await model.toggleFavorite(playlist)
+        XCTAssertFalse(model.isSaved(playlist))
+    }
+
+    func testUnstarLooksUpTheLibraryIDWhenOnlyTheSpotifyItemIsHeld() async {
+        let socket = StubMusicAssistantQueueSocket()
+        let model = makeViewModel(spotify: StubSpotifyPlaylistService(authorized: false), socket: socket)
+        let playlist = spotifyPlaylist()
+        model.maFavorites = [playlist]
+        await socket.setFavorites([playlistItem(uri: "library://playlist/22", name: playlist.name)])
+        await model.toggleFavorite(playlist)
+        let removed = await socket.removedFavorites
+        XCTAssertEqual(removed, ["playlist:22"])
+        XCTAssertTrue(bannerTitles.isEmpty)
+    }
+
     func testParseSocketPlaylists() {
         // Trimmed from a real `music/playlists/library_items` reply.
         let json = """
