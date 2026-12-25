@@ -134,18 +134,38 @@ extension MusicViewModel {
     /// spelade", which otherwise loads once per session and misses plays started
     /// outside the app — this runs each time the music view appears.
     func refreshFavorites() async {
-        var maFavoritesLoaded = false
-        if let favorites = try? await restAPIService.getFavoritePlaylists() {
-            maFavorites = favorites
-            maFavoritesLoaded = true
-        }
+        // First, since the socket read below runs into its timeout away from home.
         await refreshRecentlyPlayed()
+        let maFavoritesLoaded = await loadMAFavorites()
         await refreshSpotifyPlaylists()
-        // Only sync once both sides are actually loaded — otherwise an empty MA
+        // Only sync once both sides are actually loaded, otherwise an empty MA
         // fetch would make every Spotify playlist look unfavourited and re-add it.
         if maFavoritesLoaded {
             await syncSpotifyLibraryToMAFavorites()
         }
+    }
+
+    /// Loads the favourites over the socket, which is the login the star writes with,
+    /// and returns whether that worked. Home Assistant's listing belongs to another
+    /// Music Assistant user, so it only fills an empty list when the socket is out of
+    /// reach and never replaces what the socket or a tap on the star has set.
+    private func loadMAFavorites() async -> Bool {
+        if let favorites = await queueSocket.favoritePlaylists() {
+            maFavorites = favorites
+            return true
+        }
+        if maFavorites.isEmpty {
+            do {
+                let favorites = try await restAPIService.getFavoritePlaylists()
+                // A star tapped while this was loading wins.
+                if maFavorites.isEmpty {
+                    maFavorites = favorites
+                }
+            } catch {
+                Log.warning("Failed to load favourite playlists: \(error)")
+            }
+        }
+        return false
     }
 
     /// Auto-favourites in Music Assistant every playlist in the huset Spotify
@@ -183,8 +203,8 @@ extension MusicViewModel {
             didAddAny = didAddAny || added
         }
         // Reload the favourites so the freshly-starred playlists fill their stars.
-        if didAddAny, let favorites = try? await restAPIService.getFavoritePlaylists() {
-            maFavorites = favorites
+        if didAddAny {
+            _ = await loadMAFavorites()
         }
     }
 }

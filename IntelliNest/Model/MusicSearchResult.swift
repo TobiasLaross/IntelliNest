@@ -221,15 +221,21 @@ struct MusicTrackLinks: Equatable {
         guard let track = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        let artist = (track["artists"] as? [[String: Any]])?.first.flatMap { item(from: $0, mediaType: .artist) }
-        let album = (track["album"] as? [String: Any]).flatMap { item(from: $0, mediaType: .album) }
+        let artist = (track["artists"] as? [[String: Any]])?.first
+            .flatMap { MusicSearchItem(socketObject: $0, mediaType: .artist) }
+        let album = (track["album"] as? [String: Any])
+            .flatMap { MusicSearchItem(socketObject: $0, mediaType: .album) }
         guard artist != nil || album != nil else {
             return nil
         }
         return MusicTrackLinks(artist: artist, album: album)
     }
+}
 
-    private static func item(from object: [String: Any], mediaType: MusicMediaType) -> MusicSearchItem? {
+extension MusicSearchItem {
+    /// Builds an item from a full media object as Music Assistant's socket sends it,
+    /// where covers sit under `metadata.images`. Nil without a uri or name.
+    init?(socketObject object: [String: Any], mediaType: MusicMediaType) {
         guard let uri = object["uri"] as? String, let name = object["name"] as? String else {
             return nil
         }
@@ -238,7 +244,15 @@ struct MusicTrackLinks: Equatable {
         let images = (object["metadata"] as? [String: Any])?["images"] as? [[String: Any]]
         let image = images?.first { $0["remotely_accessible"] as? Bool != false }
         let artist = (object["artists"] as? [[String: Any]])?.first?["name"] as? String
-        return MusicSearchItem(uri: uri, name: name, mediaType: mediaType,
-                               imageURL: image?["path"] as? String, artist: artist)
+        self.init(uri: uri, name: name, mediaType: mediaType, imageURL: image?["path"] as? String, artist: artist)
+    }
+
+    /// Parses the `result` of `music/playlists/library_items`. Nil when it isn't a
+    /// list, so a malformed reply can't pass for "no favourites".
+    static func parseSocketPlaylists(_ data: Data) -> [MusicSearchItem]? {
+        guard let objects = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return nil
+        }
+        return objects.compactMap { MusicSearchItem(socketObject: $0, mediaType: .playlist) }
     }
 }

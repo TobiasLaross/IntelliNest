@@ -259,6 +259,65 @@ extension MusicViewModelTests {
         XCTAssertGreaterThanOrEqual(stub.accountPlaylistsCallCount, 1)
     }
 
+    // MARK: - Favourites are per Music Assistant user
+
+    /// Stubs `get_library`, which answers for Home Assistant's own MA user.
+    private func stubHomeAssistantLibrary(names: [String]) {
+        var components = URLComponents(string: GlobalConstants.baseInternalUrlString)!
+        components.path = "/api/services/music_assistant/get_library"
+        components.queryItems = [URLQueryItem(name: "return_response", value: "true")]
+        let url = components.url!
+        let items = names.map { "{\"uri\":\"library://playlist/\($0)\",\"name\":\"\($0)\"}" }.joined(separator: ",")
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        URLProtocolStub.setStub(for: url, data: Data("{\"service_response\":{\"items\":[\(items)]}}".utf8),
+                                response: response, error: nil)
+    }
+
+    func testRefreshReadsFavouritesFromTheUserTheStarWritesWith() async {
+        struct FavouritesCase {
+            let description: String
+            let loaded: [String]
+            let socket: [String]?
+            let expected: [String]
+        }
+        // Home Assistant's user only has "Lugnt" starred in every case.
+        let cases = [
+            FavouritesCase(description: "the socket's favourites win", loaded: [], socket: ["Lugnt", "Trolle"],
+                           expected: ["Lugnt", "Trolle"]),
+            FavouritesCase(description: "no favourites on the socket is an answer", loaded: ["Lugnt"], socket: [], expected: []),
+            FavouritesCase(description: "an unreachable socket keeps the loaded stars", loaded: ["Trolle"], socket: nil,
+                           expected: ["Trolle"]),
+            FavouritesCase(description: "Home Assistant fills an empty list", loaded: [], socket: nil, expected: ["Lugnt"])
+        ]
+        stubHomeAssistantLibrary(names: ["Lugnt"])
+        func items(_ names: [String]) -> [MusicSearchItem] {
+            names.map { playlistItem(uri: "library://playlist/\($0)", name: $0) }
+        }
+        for testCase in cases {
+            let socket = StubMusicAssistantQueueSocket()
+            await socket.setFavorites(testCase.socket.map(items))
+            let model = makeViewModel(spotify: StubSpotifyPlaylistService(authorized: false), socket: socket)
+            model.maFavorites = items(testCase.loaded)
+            await model.refreshFavorites()
+            XCTAssertEqual(model.maFavorites.map(\.name), testCase.expected, testCase.description)
+        }
+    }
+
+    func testParseSocketPlaylists() {
+        // Trimmed from a real `music/playlists/library_items` reply.
+        let json = """
+        [{"item_id":"37","uri":"library://playlist/37","name":"Trolle & Trolla","favorite":true,
+          "metadata":{"images":[{"path":"https://mosaic.scdn.co/640/cover","remotely_accessible":true}]}},
+         {"name":"No uri"}]
+        """
+        let expected = MusicSearchItem(uri: "library://playlist/37", name: "Trolle & Trolla", mediaType: .playlist,
+                                       imageURL: "https://mosaic.scdn.co/640/cover", artist: nil)
+        let cases: [(json: String, expected: [MusicSearchItem]?)] = [(json, [expected]), ("[]", []), ("{}", nil), ("", nil)]
+        for testCase in cases {
+            XCTAssertEqual(MusicSearchItem.parseSocketPlaylists(Data(testCase.json.utf8)), testCase.expected, testCase.json)
+        }
+    }
+
     func testPlayPlaylistShuffledStartsPlaybackAndEnablesShuffle() async {
         viewModel.selectSpeaker(.mediaPlayerKitchen)
         viewModel.speakers[.mediaPlayerKitchen]?.shuffle = false

@@ -61,6 +61,10 @@ actor StubMusicAssistantQueueSocket: MusicAssistantQueueSocket {
         return playSucceeds
     }
 
+    private var favorites: [MusicSearchItem]? // nil models an unreachable socket
+    func setFavorites(_ newFavorites: [MusicSearchItem]?) { favorites = newFavorites }
+    func favoritePlaylists() async -> [MusicSearchItem]? { favorites }
+
     func addFavorite(uri: String) async -> Bool {
         addedFavoriteURIs.append(uri)
         return favoriteSucceeds

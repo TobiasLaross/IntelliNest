@@ -24,6 +24,10 @@ protocol MusicAssistantQueueSocket: Sendable {
     /// Jumps playback to the item, skipping everything queued before it. Returns
     /// whether the command succeeded.
     func playItem(queueID: String, itemID: String) async -> Bool
+    /// The favourited playlists as `library://playlist/<id>` items, or nil on any
+    /// failure. Music Assistant favourites are per user, so they have to be read with
+    /// the same login that writes them; Home Assistant's connection is another user.
+    func favoritePlaylists() async -> [MusicSearchItem]?
     /// Adds the media item (by uri, e.g. `spotify://playlist/<id>`) to the Music
     /// Assistant library favourites. With MA's Spotify 2-way sync on, this also
     /// follows the playlist on Spotify. Returns whether the command succeeded.
@@ -87,6 +91,14 @@ final class MusicAssistantSocketService: MusicAssistantQueueSocket {
         // `index` accepts either a position or a queue item id; the id stays
         // correct even if the queue shifted since it was read.
         await send(command: "player_queues/play_index", args: ["queue_id": queueID, "index": itemID]) != nil
+    }
+
+    func favoritePlaylists() async -> [MusicSearchItem]? {
+        guard let result = await send(command: "music/playlists/library_items",
+                                      args: ["favorite": true, "limit": 100, "offset": 0, "order_by": "sort_name"]) else {
+            return nil
+        }
+        return MusicSearchItem.parseSocketPlaylists(result)
     }
 
     func addFavorite(uri: String) async -> Bool {
@@ -239,6 +251,7 @@ struct DisabledMusicAssistantQueueSocket: MusicAssistantQueueSocket {
     func deleteItem(queueID _: String, itemID _: String) async -> Bool { false }
     func moveItem(queueID _: String, itemID _: String, positions _: Int) async -> Bool { false }
     func playItem(queueID _: String, itemID _: String) async -> Bool { false }
+    func favoritePlaylists() async -> [MusicSearchItem]? { nil }
     func addFavorite(uri _: String) async -> Bool { false }
     func removeFavorite(mediaType _: String, libraryItemID _: String) async -> Bool { false }
     func addToLibrary(uri _: String) async -> Bool { false }
